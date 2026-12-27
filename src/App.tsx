@@ -1,20 +1,47 @@
+import { useState } from 'react'
 import { BODIES, longitudesAt, signOf } from './core/positions'
 import { gap, score } from './core/score'
+import { BirthForm } from './components/BirthForm'
+import type { ResolvedBirth } from './core/birth'
 
 const birthSky = longitudesAt(new Date('2004-05-15T12:00:00Z'))
 const comparisonSky = longitudesAt(new Date('2002-06-05T12:00:00Z'))
 
 function App() {
   const comparisonScore = score(birthSky, comparisonSky)
+  const [resolved, setResolved] = useState<ResolvedBirth | null>(null)
+  const resolvedSky = resolved ? longitudesAt(resolved.utc) : null
 
   return (
     <main className="mx-auto min-h-screen max-w-5xl px-4 py-10 text-slate-900">
       <header className="mb-8">
         <p className="text-sm font-semibold uppercase tracking-[0.2em] text-indigo-600">
-          Manual calculation check
+          Sky Twins
         </p>
-        <h1 className="mt-2 text-3xl font-bold">Sky Twins Tasks 1–2</h1>
+        <h1 className="mt-2 text-3xl font-bold">Birth sky check</h1>
       </header>
+
+      <div className="mb-8">
+        <BirthForm onResolved={setResolved} />
+      </div>
+
+      {resolved && resolvedSky ? (
+        <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-xl font-semibold">Resolved birth UTC</h2>
+          <p className="mt-2 text-slate-600">{resolved.utc.toISOString()}</p>
+          {!resolved.timeKnown ? (
+            <p className="mt-2 text-sm text-amber-700">Birth time unknown: the Moon position is approximate.</p>
+          ) : null}
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {BODIES.map((body) => (
+              <div key={body} className="rounded-lg bg-slate-50 p-3">
+                <div className="text-sm text-slate-500">{body}</div>
+                <div className="font-semibold">{resolvedSky[body].toFixed(2)}°</div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-xl font-semibold">Sample comparison</h2>
