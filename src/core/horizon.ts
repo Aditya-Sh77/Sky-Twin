@@ -52,6 +52,14 @@ export function projectHorizonVector(
   width: number,
   height: number,
 ): ScreenPoint {
+  return createHorizonProjector(camera, width, height)(direction)
+}
+
+export function createHorizonProjector(
+  camera: SkyCamera,
+  width: number,
+  height: number,
+): (direction: HorizonVector) => ScreenPoint {
   const heading = camera.heading * Math.PI / 180
   const pitch = camera.pitch * Math.PI / 180
   const forward = {
@@ -70,32 +78,35 @@ export function projectHorizonVector(
     up: Math.cos(pitch),
   }
 
-  const forwardDot = direction.north * forward.north
-    + direction.west * forward.west
-    + direction.up * forward.up
-  const angle = Math.acos(Math.max(-1, Math.min(1, forwardDot)))
   const halfFieldOfView = Math.PI / (2 * camera.zoom)
-  const angleScale = angle < 1e-8 ? 1 : angle / Math.sin(angle)
-  const scale = angleScale / halfFieldOfView
-  const horizontal = direction.north * right.north
-    + direction.west * right.west
-    + direction.up * right.up
-  const vertical = direction.north * screenUp.north
-    + direction.west * screenUp.west
-    + direction.up * screenUp.up
   const radiusX = Math.min(width * 0.52, height * 0.9)
   const aspect = Math.max(1, Math.min(1.92, width / height))
   const rx = Math.min(width * 0.52, radiusX * aspect)
   const ry = radiusX
 
-  return {
-    x: width / 2 + rx * scale * horizontal,
-    y: height * 0.56 - ry * scale * vertical,
-    visible: direction.up >= -1e-8
-      && forwardDot >= -1e-8
-      && angle <= halfFieldOfView + 1e-8
-      && camera.zoom >= 1
-      && camera.zoom <= 4,
+  return (direction) => {
+    const forwardDot = direction.north * forward.north
+      + direction.west * forward.west
+      + direction.up * forward.up
+    const angle = Math.acos(Math.max(-1, Math.min(1, forwardDot)))
+    const angleScale = angle < 1e-8 ? 1 : angle / Math.sin(angle)
+    const scale = angleScale / halfFieldOfView
+    const horizontal = direction.north * right.north
+      + direction.west * right.west
+      + direction.up * right.up
+    const vertical = direction.north * screenUp.north
+      + direction.west * screenUp.west
+      + direction.up * screenUp.up
+
+    return {
+      x: width / 2 + rx * scale * horizontal,
+      y: height * 0.56 - ry * scale * vertical,
+      visible: direction.up >= -1e-8
+        && forwardDot >= -1e-8
+        && angle <= halfFieldOfView + 1e-8
+        && camera.zoom >= 1
+        && camera.zoom <= 4,
+    }
   }
 }
 

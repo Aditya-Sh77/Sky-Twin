@@ -52,11 +52,15 @@ changes; do not reset or revert the worktree.
 ## Current implementation
 
 - `src/components/SkyDome.tsx` renders a full-viewport canvas with bright stars
-  through magnitude 6, named bright stars, planets, and ten constellation
-  patterns.
+  through magnitude 6 (5,044 catalog entries), nineteen named bright stars,
+  planets, and ten constellation patterns.
 - `src/core/horizon.ts` converts J2000 equatorial vectors to local horizon
   coordinates using `astronomy-engine` and projects them through a
   zenith-centered azimuthal-equidistant camera.
+- The renderer now caches star/Milky Way/constellation/planet horizon vectors
+  per time and location, builds the camera projector once per render, batches
+  star circles, coalesces camera updates through `requestAnimationFrame`, and
+  avoids resetting the canvas backing store when its dimensions are unchanged.
 - Camera controls: drag/swipe, wheel, pinch, zoom buttons, heading/pitch.
 - Search includes all planets, nineteen named bright stars, and ten
   constellation names.
@@ -74,8 +78,8 @@ changes; do not reset or revert the worktree.
 ## Validation and browser checks
 
 ```text
-npm test: 5 test files, 12 tests passed
-npm run build: succeeded; non-fatal bundle-size warning (~916 kB)
+npm test: 5 test files, 13 tests passed
+npm run build: succeeded; non-fatal bundle-size warning (~917 kB)
 npm run lint: passed
 ```
 
@@ -92,6 +96,38 @@ Browser page: `http://127.0.0.1:5173/`. The page was used to verify:
   the following morning.
 - At 390x844, the canvas filled the viewport and top/bottom controls remained
   within bounds.
+- After the renderer optimization, the hidden browser page rendered a
+  1536x768 canvas with 1,157 sampled bright pixels, search/reset worked, the
+  below-horizon message remained correct, and no new page errors were recorded.
+- The browser page reports `document.visibilityState === "hidden"`. Scripted
+  drag timing is dominated by automation overhead and is not a valid FPS
+  measurement; do not cite it as app latency.
+
+## Catalog/source research and selected direction
+
+The user selected a lightweight procedural skyline, a source compatible with
+the current BSD-3-Clause data attribution, and inclusion of deep-sky objects.
+No new catalog files have been added yet.
+
+- d3-celestial provides `stars.8.json` (41,411 entries, magnitude <= 8),
+  `starnames.json` (4,869 HIP-keyed designations, including 602 proper names),
+  and `dsos.6.json` (3,311 objects). These are in the same BSD-3-Clause
+  repository as the existing data.
+- Data-only gzip estimates from the upstream JSON: magnitude <= 6: 5,044 stars
+  / 94 KB; <= 6.5: 8,874 / 164 KB; <= 7: 15,544 / 282 KB; <= 8: 41,411 /
+  729 KB. DSO catalog: ~64 KB gzip. These are estimates, not measured production
+  transfer sizes; names add some payload. Magnitude <= 7 is the suggested
+  density/resource compromise, but confirm with the user before adding it.
+- HYG v4.4 and OpenNGC carry CC BY-SA terms; Gaia DR3 is CC BY-NC 3.0 IGO; the
+  NASA/HEASARC Bright Star Catalog page describes research-only use and says
+  commercial licensing is not controlled by HEASARC. Avoid these sources for
+  now.
+- Official/source research: [d3-celestial](https://github.com/ofrohn/d3-celestial),
+  [MDN canvas optimization](https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API/Tutorial/Optimizing_canvas),
+  [MDN OffscreenCanvas](https://developer.mozilla.org/en-US/docs/Web/API/OffscreenCanvas),
+  [HYG license information](https://codeberg.org/astronexus/hyg),
+  [Gaia data license](https://www.cosmos.esa.int/web/gaia-users/license),
+  [HEASARC Bright Star Catalog](https://heasarc.gsfc.nasa.gov/W3Browse/star-catalog/bsc5p.html).
 
 The current visual has not been approved by the user. Reopen/reuse the browser
 page and compare the latest result to the supplied screenshot; do not claim
@@ -99,11 +135,13 @@ Task 5 is approved based only on build/tests.
 
 ## Immediate next steps
 
-1. Ask the user to review the current visual against the supplied reference
-   and choose any refinements. Do not continue to later tasks until approved.
-2. Drag/pan, wheel/pinch zoom, and fullscreen have not been exhaustively
-   verified in the browser; verify if continuing implementation.
-3. Keep the next step limited to Task 5.
+1. Ask the user before starting the next step. Their approved direction is a
+   lightweight procedural skyline, but the horizon design should be shown for
+   review before moving on to new catalogs/detail cards.
+2. Next planned steps, one at a time with user approval: horizon ring/skyline;
+   compatible star-name + magnitude<=7 and DSO catalogs; click-to-identify
+   panel for solar-system bodies, stars, and DSOs.
+3. Keep the work limited to Task 5 and do not claim visual approval.
 
 ## Relevant files
 

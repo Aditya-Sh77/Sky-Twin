@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { projectHorizonVector, sunPosition } from './horizon'
+import { createHorizonProjector, projectHorizonVector, sunPosition } from './horizon'
 
 describe('sunPosition', () => {
   it('matches New Delhi at 2004-05-15T12:00Z', () => {
@@ -75,6 +75,19 @@ describe('sunPosition', () => {
       expect(aimed.y).toBeCloseTo(centerY, 5)
       expect(aimed.visible).toBe(true)
       expect(nearby.visible).toBe(true)
+    })
+
+    it('reuses one camera projector without changing projected points', () => {
+      const project = createHorizonProjector(camera, width, height)
+      const directions = [
+        { north: 0, west: 0, up: 1 },
+        { north: 0.6, west: 0.2, up: Math.sqrt(0.6) },
+        { north: -0.5, west: 0.5, up: Math.sqrt(0.5) },
+      ]
+
+      for (const direction of directions) {
+        expect(project(direction)).toEqual(projectHorizonVector(direction, camera, width, height))
+      }
     })
   })
 })
