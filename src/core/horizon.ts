@@ -2,7 +2,6 @@ import {
   Body,
   Equator,
   Observer,
-  RotateVector,
   Rotation_EQJ_HOR,
 } from 'astronomy-engine'
 
@@ -20,7 +19,11 @@ export function horizontalVector(
 ): HorizontalPosition {
   const observer = new Observer(latitude, longitude, 0)
   const rotation = Rotation_EQJ_HOR(time, observer)
-  const horizontal = RotateVector(rotation, vector)
+  const horizontal = {
+    x: rotation.rot[0][0] * vector.x + rotation.rot[1][0] * vector.y + rotation.rot[2][0] * vector.z,
+    y: rotation.rot[0][1] * vector.x + rotation.rot[1][1] * vector.y + rotation.rot[2][1] * vector.z,
+    z: rotation.rot[0][2] * vector.x + rotation.rot[1][2] * vector.y + rotation.rot[2][2] * vector.z,
+  }
   const length = Math.sqrt(
     horizontal.x * horizontal.x
     + horizontal.y * horizontal.y

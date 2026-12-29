@@ -3,6 +3,7 @@ import { BODIES, longitudesAt, signOf } from './core/positions'
 import { gap, score } from './core/score'
 import { BirthForm } from './components/BirthForm'
 import type { ResolvedBirth } from './core/birth'
+import { SkyDome } from './components/SkyDome'
 
 const birthSky = longitudesAt(new Date('2004-05-15T12:00:00Z'))
 const comparisonSky = longitudesAt(new Date('2002-06-05T12:00:00Z'))
@@ -11,6 +12,21 @@ function App() {
   const comparisonScore = score(birthSky, comparisonSky)
   const [resolved, setResolved] = useState<ResolvedBirth | null>(null)
   const resolvedSky = resolved ? longitudesAt(resolved.utc) : null
+
+  if (resolved && resolvedSky) {
+    return (
+      <main className="min-h-screen bg-slate-950">
+        <button
+          type="button"
+          onClick={() => setResolved(null)}
+          className="fixed left-3 top-3 z-10 rounded-lg border border-slate-600 bg-slate-950/80 px-3 py-2 text-sm text-slate-100"
+        >
+          Back
+        </button>
+        <SkyDome birthUtc={resolved.utc} latitude={28.6} longitude={77.2} fullPage />
+      </main>
+    )
+  }
 
   return (
     <main className="mx-auto min-h-screen max-w-5xl px-4 py-10 text-slate-900">
@@ -32,6 +48,14 @@ function App() {
           {!resolved.timeKnown ? (
             <p className="mt-2 text-sm text-amber-700">Birth time unknown: the Moon position is approximate.</p>
           ) : null}
+
+          <div className="mb-8">
+            <SkyDome
+              birthUtc={resolved?.utc ?? new Date('2004-05-15T12:00:00Z')}
+              latitude={28.6}
+              longitude={77.2}
+            />
+          </div>
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
             {BODIES.map((body) => (
               <div key={body} className="rounded-lg bg-slate-50 p-3">
