@@ -31,6 +31,9 @@ export function BirthForm({ onResolved }: BirthFormProps) {
     setError('')
 
     try {
+      const locationName = manual
+        ? `${Number(latitude).toFixed(2)}, ${Number(longitude).toFixed(2)}`
+        : cityName
       const result = resolveBirth({
         date,
         time: timeKnown ? time : undefined,
@@ -38,7 +41,7 @@ export function BirthForm({ onResolved }: BirthFormProps) {
         latitude: Number(latitude),
         longitude: Number(longitude),
         timeKnown,
-      })
+      }, locationName)
       onResolved(result)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not resolve the birth details')
@@ -46,7 +49,7 @@ export function BirthForm({ onResolved }: BirthFormProps) {
   }
 
   return (
-    <form onSubmit={submit} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <form onSubmit={submit} className="rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-sm">
       <h2 className="text-xl font-semibold">Birth details</h2>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <label className="grid gap-1 text-sm font-medium">
