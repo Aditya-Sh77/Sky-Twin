@@ -46,6 +46,21 @@ export function rotateEquatorialToHorizon(
   }
 }
 
+export function horizonVectorFromAzAlt(
+  azimuth: number,
+  altitude: number,
+): HorizonVector {
+  const azimuthRadians = azimuth * Math.PI / 180
+  const altitudeRadians = altitude * Math.PI / 180
+  const horizontal = Math.cos(altitudeRadians)
+
+  return {
+    north: horizontal * Math.cos(azimuthRadians),
+    west: -horizontal * Math.sin(azimuthRadians),
+    up: Math.sin(altitudeRadians),
+  }
+}
+
 export function projectHorizonVector(
   direction: HorizonVector,
   camera: SkyCamera,
@@ -59,7 +74,7 @@ export function createHorizonProjector(
   camera: SkyCamera,
   width: number,
   height: number,
-): (direction: HorizonVector) => ScreenPoint {
+): (direction: HorizonVector, point?: ScreenPoint) => ScreenPoint {
   const heading = camera.heading * Math.PI / 180
   const pitch = camera.pitch * Math.PI / 180
   const forward = {
@@ -79,15 +94,23 @@ export function createHorizonProjector(
   }
 
   const halfFieldOfView = Math.PI / (2 * camera.zoom)
+  const minimumForwardDot = Math.cos(halfFieldOfView + 1e-8)
   const radiusX = Math.min(width * 0.52, height * 0.9)
   const aspect = Math.max(1, Math.min(1.92, width / height))
   const rx = Math.min(width * 0.52, radiusX * aspect)
   const ry = radiusX
 
-  return (direction) => {
+  return (direction, point = { x: 0, y: 0, visible: false }) => {
     const forwardDot = direction.north * forward.north
       + direction.west * forward.west
       + direction.up * forward.up
+    if (camera.zoom < 1 || camera.zoom > 4 || forwardDot < minimumForwardDot) {
+      point.x = width / 2
+      point.y = height * 0.56
+      point.visible = false
+      return point
+    }
+
     const angle = Math.acos(Math.max(-1, Math.min(1, forwardDot)))
     const angleScale = angle < 1e-8 ? 1 : angle / Math.sin(angle)
     const scale = angleScale / halfFieldOfView
@@ -98,15 +121,11 @@ export function createHorizonProjector(
       + direction.west * screenUp.west
       + direction.up * screenUp.up
 
-    return {
-      x: width / 2 + rx * scale * horizontal,
-      y: height * 0.56 - ry * scale * vertical,
-      visible: direction.up >= -1e-8
-        && forwardDot >= -1e-8
-        && angle <= halfFieldOfView + 1e-8
-        && camera.zoom >= 1
-        && camera.zoom <= 4,
-    }
+    point.x = width / 2 + rx * scale * horizontal
+    point.y = height * 0.56 - ry * scale * vertical
+    point.visible = forwardDot >= -1e-8
+      && angle <= halfFieldOfView + 1e-8
+    return point
   }
 }
 

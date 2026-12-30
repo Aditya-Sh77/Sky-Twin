@@ -8,13 +8,20 @@ import {
 import starsData from '../data/stars.6.json'
 import constellationData from '../data/constellations.lines.json'
 import {
-  createHorizonProjector,
   rotateEquatorialToHorizon,
   type HorizonVector,
   type SkyCamera,
 } from '../core/horizon'
-
-type HorizonProjector = ReturnType<typeof createHorizonProjector>
+import { pickSkyTarget, type SkyPickTarget } from '../core/skyPicking'
+import {
+  createSkyRenderer,
+  type SkyFrame,
+  type SkyRenderOptions,
+} from '../core/skyRenderer'
+import type {
+  SkyWorkerCommand,
+  SkyWorkerResponse,
+} from '../core/skyRendererProtocol'
 
 interface StarFeature {
   id: number
@@ -22,16 +29,30 @@ interface StarFeature {
   geometry: { coordinates: [number, number] }
 }
 
+interface CanvasStar extends StarFeature {
+  equatorial: { x: number; y: number; z: number }
+  radius: number
+  color: string
+  alpha: number
+  name?: string
+}
+
 interface ConstellationFeature {
   id: string
   geometry: { coordinates: number[][][] }
 }
 
-interface LabelBounds {
-  left: number
-  right: number
-  top: number
-  bottom: number
+type SkySelection = {
+  kind: 'planet' | 'star'
+  id: string | number
+}
+
+interface SelectedSkyObject {
+  title: string
+  category: string
+  direction: HorizonVector
+  magnitude?: number
+  catalogId?: number
 }
 
 const stars = (starsData as unknown as { features: StarFeature[] }).features
@@ -90,10 +111,19 @@ const planetBodies = [
 ]
 
 const initialCamera: SkyCamera = { heading: 180, pitch: 90, zoom: 1 }
-const canvasStars = stars.map((star) => ({
-  ...star,
-  equatorial: equatorialVectorFromRaDec(...star.geometry.coordinates),
-}))
+const canvasStars: CanvasStar[] = stars.map((star) => {
+  const magnitude = star.properties.mag
+  const alpha = Math.round(Math.min(1, Math.max(0.42, 1 - magnitude * 0.075)) * 100) / 100
+
+  return {
+    ...star,
+    equatorial: equatorialVectorFromRaDec(...star.geometry.coordinates),
+    radius: Math.max(0.45, Math.min(3.2, 3.15 - magnitude * 0.47)),
+    color: starColor(star.properties.bv),
+    alpha,
+    name: namedStars[star.id],
+  }
+})
 
 function equatorialVectorFromRaDec(raDegrees: number, decDegrees: number) {
   const ra = raDegrees * Math.PI / 180
@@ -163,54 +193,6 @@ function starColor(colorIndex: string | undefined) {
   return '#ffb78d'
 }
 
-function drawPolyline(
-  context: CanvasRenderingContext2D,
-  points: HorizonVector[],
-  project: HorizonProjector,
-) {
-  context.beginPath()
-  let drawing = false
-  for (const point of points) {
-    const projected = project(point)
-    if (!projected.visible) {
-      drawing = false
-      continue
-    }
-    if (drawing) context.lineTo(projected.x, projected.y)
-    else {
-      context.moveTo(projected.x, projected.y)
-      drawing = true
-    }
-  }
-  context.stroke()
-}
-
-function drawSkyLabel(
-  context: CanvasRenderingContext2D,
-  occupied: LabelBounds[],
-  text: string,
-  x: number,
-  y: number,
-  color: string,
-  font = '12px system-ui, sans-serif',
-) {
-  context.font = font
-  context.textAlign = 'center'
-  const width = context.measureText(text).width
-  const bounds = { left: x - width / 2 - 3, right: x + width / 2 + 3, top: y - 14, bottom: y + 3 }
-  if (occupied.some((label) =>
-    bounds.left < label.right && bounds.right > label.left
-    && bounds.top < label.bottom && bounds.bottom > label.top,
-  )) return
-
-  occupied.push(bounds)
-  context.lineWidth = 3
-  context.strokeStyle = 'rgba(3, 7, 15, 0.9)'
-  context.strokeText(text, x, y)
-  context.fillStyle = color
-  context.fillText(text, x, y)
-}
-
 function formatLocalTime(time: Date) {
   return new Intl.DateTimeFormat(undefined, {
     weekday: 'short',
@@ -236,15 +218,23 @@ export function SkyDome({
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const dragStart = useRef<{ x: number; y: number; camera: SkyCamera } | null>(null)
   const pinchStart = useRef<{ distance: number; zoom: number } | null>(null)
+  const camera = useRef<SkyCamera>(initialCamera)
   const pendingCamera = useRef<SkyCamera | null>(null)
   const cameraFrame = useRef<number | null>(null)
   const renderFrame = useRef<number | null>(null)
   const drawRef = useRef<() => void>(() => {})
+  const renderer = useRef<ReturnType<typeof createSkyRenderer> | null>(null)
+  if (renderer.current === null) renderer.current = createSkyRenderer()
+  const worker = useRef<Worker | null>(null)
+  const workerActive = useRef(false)
+  const workerVersion = useRef(0)
+  const latestWorkerVersion = useRef(0)
   const [offsetHours, setOffsetHours] = useState(0)
-  const [camera, setCamera] = useState<SkyCamera>(initialCamera)
   const [menuOpen, setMenuOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [searchMessage, setSearchMessage] = useState('')
+  const [selection, setSelection] = useState<SkySelection | null>(null)
+  const [rendererError, setRendererError] = useState('')
   const [showStars, setShowStars] = useState(true)
   const [showConstellations, setShowConstellations] = useState(true)
   const [showLabels, setShowLabels] = useState(true)
@@ -252,11 +242,19 @@ export function SkyDome({
   const [showGrid, setShowGrid] = useState(false)
   const [showMilkyWay, setShowMilkyWay] = useState(true)
   const [timePlaying, setTimePlaying] = useState(false)
+  const renderOptions = useMemo<SkyRenderOptions>(() => ({
+    showStars,
+    showConstellations,
+    showLabels,
+    showPlanets,
+    showGrid,
+    showMilkyWay,
+  }), [showConstellations, showGrid, showLabels, showMilkyWay, showPlanets, showStars])
   const time = useMemo(
     () => new Date(birthUtc.getTime() + offsetHours * 60 * 60 * 1000),
     [birthUtc, offsetHours],
   )
-  const skyFrame = useMemo(() => {
+  const skyFrame = useMemo<SkyFrame>(() => {
     const observer = new Observer(latitude, longitude, 0)
     const rotation = Rotation_EQJ_HOR(time, observer)
     const toHorizon = (vector: { x: number; y: number; z: number }) =>
@@ -264,8 +262,13 @@ export function SkyDome({
 
     return {
       stars: canvasStars.map((star) => ({
-        ...star,
+        id: star.id,
+        properties: { mag: star.properties.mag },
         direction: toHorizon(star.equatorial),
+        radius: star.radius,
+        color: star.color,
+        alpha: star.alpha,
+        name: star.name,
       })),
       milkyWay: milkyWayVectors.map(toHorizon),
       constellations: constellationVectors.map((entry) => ({
@@ -280,11 +283,48 @@ export function SkyDome({
     }
   }, [latitude, longitude, time])
 
+  function failWorker(error: unknown) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`Sky renderer worker failed: ${message}`)
+    workerActive.current = false
+    worker.current?.terminate()
+    worker.current = null
+    setRendererError('Background rendering failed; using the local renderer.')
+    drawRef.current()
+  }
+
+  function postWorkerMessage(command: SkyWorkerCommand) {
+    const activeWorker = worker.current
+    if (!workerActive.current || !activeWorker) return
+
+    const version = workerVersion.current + 1
+    workerVersion.current = version
+    latestWorkerVersion.current = version
+    try {
+      activeWorker.postMessage({ ...command, version })
+    } catch (error) {
+      failWorker(error)
+    }
+  }
+
   function scheduleRender() {
     if (renderFrame.current !== null) return
     renderFrame.current = window.requestAnimationFrame(() => {
       renderFrame.current = null
-      drawRef.current()
+      if (!workerActive.current) {
+        drawRef.current()
+        return
+      }
+
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const bounds = canvas.getBoundingClientRect()
+      postWorkerMessage({
+        type: 'resize',
+        width: Math.max(1, bounds.width),
+        height: Math.max(1, bounds.height),
+        dpr: Math.min(window.devicePixelRatio || 1, 2),
+      })
     })
   }
 
@@ -295,7 +335,10 @@ export function SkyDome({
       cameraFrame.current = null
       const next = pendingCamera.current
       pendingCamera.current = null
-      if (next) setCamera(next)
+      if (!next) return
+      camera.current = next
+      if (workerActive.current) postWorkerMessage({ type: 'camera', camera: next })
+      else drawRef.current()
     })
   }
 
@@ -304,14 +347,19 @@ export function SkyDome({
     cameraFrame.current = null
     const next = pendingCamera.current
     pendingCamera.current = null
-    if (next) setCamera(next)
+    if (!next) return
+    camera.current = next
+    if (workerActive.current) postWorkerMessage({ type: 'camera', camera: next })
+    else drawRef.current()
   }
 
   function setCameraImmediately(nextCamera: SkyCamera) {
     if (cameraFrame.current !== null) window.cancelAnimationFrame(cameraFrame.current)
     cameraFrame.current = null
     pendingCamera.current = null
-    setCamera(nextCamera)
+    camera.current = nextCamera
+    if (workerActive.current) postWorkerMessage({ type: 'camera', camera: nextCamera })
+    else drawRef.current()
   }
 
   useEffect(() => {
@@ -321,6 +369,87 @@ export function SkyDome({
     }, 1000)
     return () => window.clearInterval(timer)
   }, [timePlaying])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return
+    const bounds = canvas.getBoundingClientRect()
+    const width = Math.max(1, bounds.width)
+    const height = Math.max(1, bounds.height)
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    let nextWorker: Worker
+
+    try {
+      nextWorker = new Worker(new URL('../workers/skyRenderer.worker.ts', import.meta.url), { type: 'module' })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error(`Could not start sky renderer worker: ${message}`)
+      return
+    }
+
+    worker.current = nextWorker
+    workerActive.current = true
+    nextWorker.onmessage = (event: MessageEvent<SkyWorkerResponse>) => {
+      const response = event.data
+      if (response.type === 'error') {
+        failWorker(new Error(response.message))
+        return
+      }
+      if (response.version < latestWorkerVersion.current) {
+        response.bitmap.close()
+        return
+      }
+
+      const currentCanvas = canvasRef.current
+      if (!currentCanvas) {
+        response.bitmap.close()
+        return
+      }
+      const currentBounds = currentCanvas.getBoundingClientRect()
+      const currentWidth = Math.max(1, currentBounds.width)
+      const currentHeight = Math.max(1, currentBounds.height)
+      const currentDpr = Math.min(window.devicePixelRatio || 1, 2)
+      const backingWidth = Math.round(currentWidth * currentDpr)
+      const backingHeight = Math.round(currentHeight * currentDpr)
+      if (currentCanvas.width !== backingWidth) currentCanvas.width = backingWidth
+      if (currentCanvas.height !== backingHeight) currentCanvas.height = backingHeight
+      const context = currentCanvas.getContext('2d', { alpha: false })
+      if (!context) {
+        response.bitmap.close()
+        failWorker(new Error('Could not create the display canvas context'))
+        return
+      }
+
+      try {
+        if (import.meta.env.DEV) {
+          currentCanvas.dataset.workerRenderMs = response.renderMs.toFixed(2)
+        }
+        context.setTransform(currentDpr, 0, 0, currentDpr, 0, 0)
+        context.drawImage(response.bitmap, 0, 0, currentWidth, currentHeight)
+      } catch (error) {
+        failWorker(error)
+      } finally {
+        response.bitmap.close()
+      }
+    }
+    nextWorker.onerror = (event) => {
+      event.preventDefault()
+      failWorker(new Error(event.message || 'Unknown worker runtime error'))
+    }
+    postWorkerMessage({
+      type: 'init',
+      width,
+      height,
+      dpr,
+      camera: camera.current,
+    })
+
+    return () => {
+      workerActive.current = false
+      if (worker.current === nextWorker) worker.current = null
+      nextWorker.terminate()
+    }
+  }, [])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -335,192 +464,20 @@ export function SkyDome({
       const backingHeight = Math.round(height * dpr)
       if (canvas.width !== backingWidth) canvas.width = backingWidth
       if (canvas.height !== backingHeight) canvas.height = backingHeight
+      if (workerActive.current) return
+
       const context = canvas.getContext('2d', { alpha: false })
-      if (!context) return
-      context.setTransform(dpr, 0, 0, dpr, 0, 0)
-      context.fillStyle = '#02050c'
-      context.fillRect(0, 0, width, height)
-
-      const skyGlow = context.createRadialGradient(width * 0.5, height * 0.52, height * 0.02, width * 0.5, height * 0.52, Math.max(width, height) * 0.72)
-      skyGlow.addColorStop(0, '#101b31')
-      skyGlow.addColorStop(0.58, '#0b1528')
-      skyGlow.addColorStop(0.9, '#1b293b')
-      skyGlow.addColorStop(1, '#02050c')
-      context.fillStyle = skyGlow
-      context.fillRect(0, 0, width, height)
-
-      const project = createHorizonProjector(camera, width, height)
-      const occupiedLabels: LabelBounds[] = []
-
-      context.save()
-      const skyClip = new Path2D()
-      skyClip.ellipse(width * 0.5, height * 0.56, width * 0.56, height * 0.96, 0, 0, Math.PI * 2)
-      context.clip(skyClip)
-
-      if (showMilkyWay) {
-        context.save()
-        context.globalCompositeOperation = 'screen'
-        context.lineCap = 'round'
-        context.filter = 'blur(30px)'
-        context.strokeStyle = 'rgba(107, 141, 190, 0.11)'
-        context.lineWidth = Math.max(50, Math.min(width, height) * 0.15)
-        drawPolyline(context, skyFrame.milkyWay, project)
-        context.filter = 'blur(12px)'
-        context.strokeStyle = 'rgba(151, 174, 211, 0.08)'
-        context.lineWidth = Math.max(24, Math.min(width, height) * 0.065)
-        drawPolyline(context, skyFrame.milkyWay, project)
-        context.restore()
+      if (!context) {
+        console.error('Could not create the display canvas context')
+        return
       }
-
-      if (showGrid) {
-        context.strokeStyle = 'rgba(154, 179, 216, 0.16)'
-        context.lineWidth = 1
-        for (let altitude = 0; altitude <= 75; altitude += 15) {
-          const points = Array.from({ length: 73 }, (_, index) => {
-            const azimuth = index * 5 * Math.PI / 180
-            const altitudeRadians = altitude * Math.PI / 180
-            return {
-              north: Math.cos(altitudeRadians) * Math.cos(azimuth),
-              west: -Math.cos(altitudeRadians) * Math.sin(azimuth),
-              up: Math.sin(altitudeRadians),
-            }
-          })
-          drawPolyline(context, points, project)
-        }
-        for (let azimuth = 0; azimuth < 360; azimuth += 30) {
-          const radians = azimuth * Math.PI / 180
-          const points = Array.from({ length: 37 }, (_, index) => {
-            const altitude = index * 2.5 * Math.PI / 180
-            return {
-              north: Math.cos(altitude) * Math.cos(radians),
-              west: -Math.cos(altitude) * Math.sin(radians),
-              up: Math.sin(altitude),
-            }
-          })
-          drawPolyline(context, points, project)
-        }
-      }
-
-      if (showConstellations) {
-        context.strokeStyle = 'rgba(147, 179, 226, 0.5)'
-        context.lineWidth = 1
-        for (const constellation of skyFrame.constellations) {
-          for (const line of constellation.lines) {
-            drawPolyline(context, line, project)
-          }
-        }
-      }
-
-      if (showStars) {
-        const starBatches = new Map<string, {
-          color: string
-          alpha: number
-          points: Array<{ x: number; y: number; radius: number }>
-        }>()
-        const starLabels: Array<{ name: string; x: number; y: number }> = []
-
-        for (const star of skyFrame.stars) {
-          const point = project(star.direction)
-          if (!point.visible) continue
-          const magnitude = star.properties.mag
-          const radius = Math.max(0.45, Math.min(3.2, 3.15 - magnitude * 0.47))
-          const color = starColor(star.properties.bv)
-          if (magnitude < 1.6) {
-            const glow = context.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius * 4.5)
-            glow.addColorStop(0, `${color}aa`)
-            glow.addColorStop(1, `${color}00`)
-            context.fillStyle = glow
-            context.beginPath()
-            context.arc(point.x, point.y, radius * 4.5, 0, Math.PI * 2)
-            context.fill()
-          }
-
-          const alpha = Math.min(1, Math.max(0.42, 1 - magnitude * 0.075))
-          const alphaBucket = Math.round(alpha * 100) / 100
-          const key = `${color}:${alphaBucket}`
-          let batch = starBatches.get(key)
-          if (!batch) {
-            batch = { color, alpha: alphaBucket, points: [] }
-            starBatches.set(key, batch)
-          }
-          batch.points.push({ x: point.x, y: point.y, radius })
-
-          const name = namedStars[star.id]
-          if (showLabels && name && magnitude < 1.4) {
-            starLabels.push({ name, x: point.x, y: point.y - radius - 7 })
-          }
-        }
-
-        for (const batch of starBatches.values()) {
-          context.fillStyle = batch.color
-          context.globalAlpha = batch.alpha
-          context.beginPath()
-          for (const point of batch.points) {
-            context.moveTo(point.x + point.radius, point.y)
-            context.arc(point.x, point.y, point.radius, 0, Math.PI * 2)
-          }
-          context.fill()
-        }
-        context.globalAlpha = 1
-        for (const label of starLabels) {
-          drawSkyLabel(context, occupiedLabels, label.name, label.x, label.y, '#d6c38d')
-        }
-      }
-
-      const planetPositions = skyFrame.planets.map((planet) => ({
-        ...planet,
-        point: project(planet.direction),
-      }))
-
-      if (showPlanets) {
-        for (const planet of planetPositions) {
-          if (!planet.point.visible) continue
-          const color = planet.body === Body.Sun ? '#ffe19a' : planet.body === Body.Moon ? '#e5e9f2' : '#f5cb91'
-          context.save()
-          context.shadowColor = color
-          context.shadowBlur = 12
-          context.fillStyle = color
-          context.beginPath()
-          context.arc(planet.point.x, planet.point.y, planet.body === Body.Sun ? 5 : 3.5, 0, Math.PI * 2)
-          context.fill()
-          context.restore()
-          if (showLabels) {
-            drawSkyLabel(context, occupiedLabels, planet.body, planet.point.x + 22, planet.point.y - 7, '#e0e5f3', '600 12px system-ui, sans-serif')
-          }
-        }
-      }
-
-      if (showLabels && showConstellations) {
-        for (const constellation of skyFrame.constellations) {
-          const point = project(constellation.center)
-          if (!point.visible) continue
-          drawSkyLabel(
-            context,
-            occupiedLabels,
-            constellationNames[constellation.id] ?? constellation.id,
-            point.x,
-            point.y,
-            'rgba(179, 198, 229, 0.8)',
-            '600 11px system-ui, sans-serif',
-          )
-        }
-      }
-
-      context.restore()
-
-      context.save()
-      context.strokeStyle = 'rgba(190, 207, 232, 0.14)'
-      context.lineWidth = 1
-      context.beginPath()
-      context.ellipse(width * 0.5, height * 0.56, width * 0.56, height * 0.96, 0, 0, Math.PI * 2)
-      context.stroke()
-      context.restore()
-
+      renderer.current?.(context, width, height, dpr, camera.current, skyFrame, renderOptions)
     }
 
     drawRef.current = render
-    render()
-  }, [camera, showConstellations, showGrid, showLabels, showMilkyWay, showPlanets, showStars, skyFrame])
+    if (workerActive.current) postWorkerMessage({ type: 'scene', frame: skyFrame, options: renderOptions })
+    else render()
+  }, [renderOptions, skyFrame])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -539,6 +496,33 @@ export function SkyDome({
     .filter(({ direction }) => direction.up < 0)
     .map(({ body }) => body)
 
+  const selectedObject = useMemo<SelectedSkyObject | null>(() => {
+    if (!selection) return null
+
+    if (selection.kind === 'planet') {
+      const planet = skyFrame.planets.find(({ body }) => body === selection.id)
+      return planet
+        ? { title: planet.body, category: 'Solar system body', direction: planet.direction }
+        : null
+    }
+
+    const star = skyFrame.stars.find(({ id }) => id === selection.id)
+    if (!star) return null
+    return {
+      title: star.name ?? `Star ${star.id}`,
+      category: star.name ? 'Named star' : 'Catalog star',
+      direction: star.direction,
+      magnitude: star.properties.mag,
+      catalogId: star.id,
+    }
+  }, [selection, skyFrame])
+  const selectedAltitude = selectedObject
+    ? Math.asin(Math.max(-1, Math.min(1, selectedObject.direction.up))) * 180 / Math.PI
+    : null
+  const selectedAzimuth = selectedObject
+    ? (Math.atan2(-selectedObject.direction.west, selectedObject.direction.north) * 180 / Math.PI + 360) % 360
+    : null
+
   const searchOptions = [
     ...planetBodies.map((body) => body),
     ...Object.values(constellationNames),
@@ -554,7 +538,7 @@ export function SkyDome({
     const altitude = Math.asin(Math.max(-1, Math.min(1, direction.up))) * 180 / Math.PI
     const azimuth = Math.atan2(-direction.west, direction.north) * 180 / Math.PI
     setCameraImmediately({
-      ...(pendingCamera.current ?? camera),
+      ...(pendingCamera.current ?? camera.current),
       heading: (azimuth + 360) % 360,
       pitch: Math.max(-5, Math.min(89.5, altitude)),
       zoom: 1.5,
@@ -596,13 +580,52 @@ export function SkyDome({
 
   function setZoom(nextZoom: number) {
     scheduleCamera({
-      ...(pendingCamera.current ?? camera),
+      ...(pendingCamera.current ?? camera.current),
       zoom: Math.min(4, Math.max(1, nextZoom)),
     })
   }
 
   function resetView() {
     setCameraImmediately(initialCamera)
+    setSearchMessage('')
+  }
+
+  function selectObjectAt(clientX: number, clientY: number) {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const bounds = canvas.getBoundingClientRect()
+    const targets: SkyPickTarget[] = []
+
+    if (showPlanets) {
+      for (const planet of skyFrame.planets) {
+        targets.push({
+          kind: 'planet',
+          id: planet.body,
+          direction: planet.direction,
+          hitRadius: 18,
+        })
+      }
+    }
+    if (showStars) {
+      for (const star of skyFrame.stars) {
+        targets.push({
+          kind: 'star',
+          id: star.id,
+          direction: star.direction,
+          hitRadius: Math.max(12, star.radius + 8),
+        })
+      }
+    }
+
+    const target = pickSkyTarget(
+      targets,
+      camera.current,
+      bounds.width,
+      bounds.height,
+      clientX - bounds.left,
+      clientY - bounds.top,
+    )
+    setSelection(target ? { kind: target.kind, id: target.id } : null)
     setSearchMessage('')
   }
 
@@ -614,7 +637,7 @@ export function SkyDome({
       const [first, second] = [...pointers.current.values()]
       pinchStart.current = {
         distance: Math.hypot(first.x - second.x, first.y - second.y),
-        zoom: pendingCamera.current?.zoom ?? camera.zoom,
+        zoom: pendingCamera.current?.zoom ?? camera.current.zoom,
       }
       dragStart.current = null
       return
@@ -623,7 +646,7 @@ export function SkyDome({
     dragStart.current = {
       x: event.clientX,
       y: event.clientY,
-      camera: pendingCamera.current ?? camera,
+      camera: pendingCamera.current ?? camera.current,
     }
   }
 
@@ -635,7 +658,7 @@ export function SkyDome({
       const [first, second] = [...pointers.current.values()]
       const distance = Math.hypot(first.x - second.x, first.y - second.y)
       scheduleCamera({
-        ...(pendingCamera.current ?? camera),
+        ...(pendingCamera.current ?? camera.current),
         zoom: Math.min(4, Math.max(1, pinchStart.current.zoom * distance / pinchStart.current.distance)),
       })
       return
@@ -645,23 +668,33 @@ export function SkyDome({
     const bounds = event.currentTarget.getBoundingClientRect()
     const deltaX = event.clientX - dragStart.current.x
     const deltaY = event.clientY - dragStart.current.y
+    if (Math.hypot(deltaX, deltaY) <= 6) return
     scheduleCamera({
       ...dragStart.current.camera,
       heading: (dragStart.current.camera.heading - deltaX / bounds.width * 360 + 360) % 360,
-      pitch: Math.max(-5, Math.min(90, dragStart.current.camera.pitch + deltaY / bounds.height * 150)),
+      pitch: Math.max(-90, Math.min(90, dragStart.current.camera.pitch + deltaY / bounds.height * 180)),
     })
   }
 
-  function onPointerUp(event: PointerEvent<HTMLCanvasElement>) {
+  function onPointerUp(event: PointerEvent<HTMLCanvasElement>, cancelled = false) {
+    const isTap = !cancelled
+      && pointers.current.size === 1
+      && pinchStart.current === null
+      && dragStart.current !== null
+      && Math.hypot(
+        event.clientX - dragStart.current.x,
+        event.clientY - dragStart.current.y,
+      ) <= 6
     flushCamera()
     pointers.current.delete(event.pointerId)
     if (pointers.current.size < 2) pinchStart.current = null
     if (pointers.current.size === 0) dragStart.current = null
+    if (isTap) selectObjectAt(event.clientX, event.clientY)
   }
 
   function onWheel(event: React.WheelEvent<HTMLCanvasElement>) {
     event.preventDefault()
-    setZoom(camera.zoom * (event.deltaY < 0 ? 1.12 : 0.89))
+    setZoom(camera.current.zoom * (event.deltaY < 0 ? 1.12 : 0.89))
   }
 
   async function toggleFullscreen() {
@@ -680,12 +713,18 @@ export function SkyDome({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
+        onPointerCancel={(event) => onPointerUp(event, true)}
         onWheel={onWheel}
         className="absolute inset-0 h-full w-full touch-none cursor-grab active:cursor-grabbing"
       />
 
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/35" />
+
+      {rendererError ? (
+        <div role="status" className="absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-full bg-amber-950/85 px-4 py-2 text-center text-xs text-amber-100 shadow-lg">
+          {rendererError}
+        </div>
+      ) : null}
 
       <button
         type="button"
@@ -757,8 +796,8 @@ export function SkyDome({
         <button type="button" title="Toggle constellation lines" aria-pressed={showConstellations} onClick={() => setShowConstellations((value) => !value)} className={`grid size-9 place-items-center rounded-full text-sm sm:size-10 ${showConstellations ? 'bg-slate-700' : ''}`}>✣</button>
         <button type="button" title="Toggle constellation labels" aria-pressed={showLabels} onClick={() => setShowLabels((value) => !value)} className={`grid size-9 place-items-center rounded-full text-sm sm:size-10 ${showLabels ? 'bg-slate-700' : ''}`}>A</button>
         <button type="button" title="Toggle planets" aria-pressed={showPlanets} onClick={() => setShowPlanets((value) => !value)} className={`grid size-9 place-items-center rounded-full text-sm sm:size-10 ${showPlanets ? 'bg-slate-700' : ''}`}>●</button>
-        <button type="button" title="Zoom out" onClick={() => setZoom(camera.zoom / 1.2)} className="grid size-9 place-items-center rounded-full text-lg sm:size-10">−</button>
-        <button type="button" title="Zoom in" onClick={() => setZoom(camera.zoom * 1.2)} className="grid size-9 place-items-center rounded-full text-lg sm:size-10">+</button>
+        <button type="button" title="Zoom out" onClick={() => setZoom(camera.current.zoom / 1.2)} className="grid size-9 place-items-center rounded-full text-lg sm:size-10">−</button>
+        <button type="button" title="Zoom in" onClick={() => setZoom(camera.current.zoom * 1.2)} className="grid size-9 place-items-center rounded-full text-lg sm:size-10">+</button>
         <button type="button" title="Reset view" onClick={resetView} className="grid size-9 place-items-center rounded-full text-lg sm:size-10">⟳</button>
       </nav>
 
@@ -796,6 +835,40 @@ export function SkyDome({
         <p role="status" className="absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-slate-950/80 px-4 py-2 text-sm shadow-lg">
           {searchMessage}
         </p>
+      ) : null}
+
+      {selectedObject && selectedAltitude !== null && selectedAzimuth !== null ? (
+        <section
+          aria-label="Selected sky object"
+          className="absolute right-2 top-16 z-10 w-64 rounded-2xl border border-white/10 bg-slate-950/85 p-4 shadow-xl backdrop-blur-md sm:right-4"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-[10px] uppercase tracking-[0.16em] text-sky-200/75">{selectedObject.category}</p>
+              <h2 className="mt-1 text-base font-semibold">{selectedObject.title}</h2>
+            </div>
+            <button
+              type="button"
+              aria-label="Close object details"
+              onClick={() => setSelection(null)}
+              className="grid size-7 shrink-0 place-items-center rounded-full text-lg text-slate-300 hover:bg-white/10"
+            >
+              ×
+            </button>
+          </div>
+          {selectedObject.magnitude !== undefined ? (
+            <p className="mt-2 text-xs text-slate-300">
+              Magnitude {selectedObject.magnitude.toFixed(1)}
+              {selectedObject.catalogId !== undefined ? ` · Catalog ${selectedObject.catalogId}` : ''}
+            </p>
+          ) : null}
+          <p className="mt-2 text-xs text-slate-300">
+            Alt {selectedAltitude.toFixed(1)}° · Az {selectedAzimuth.toFixed(1)}°
+          </p>
+          {selectedAltitude < 0 ? (
+            <p className="mt-2 text-xs text-sky-200">Below horizon · shown translucently</p>
+          ) : null}
+        </section>
       ) : null}
 
       {hiddenPlanets.length ? (

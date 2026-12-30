@@ -5,7 +5,8 @@
 The user wants the birth-sky view to feel like a full Stellarium-style
 planetarium, using the supplied fisheye screenshot as the visual reference.
 Task 5 is active. Do not move to later features until the user approves the
-visual result.
+visual result. The latest object-details and horizon changes are implemented
+but still need the user's visual review.
 
 The current implementation is a standalone, full-viewport canvas planetarium.
 It is not Stellarium itself. Keep birth data local; do not embed a remote
@@ -17,9 +18,9 @@ code/assets or add a GPL dependency without explicit approval.
 Project root:
 `/mnt/3682545C82542323/HTML/Sky Twin/Sky-Twin`
 
-Nested Git repository, branch `main`. The current implementation is uncommitted.
-The workspace also contains unrelated untracked content outside this nested
-repository; do not remove or alter it.
+Nested Git repository, branch `main`, currently at `40af203 Sky view 2`.
+Previous birth-flow and planetarium work is in the current `HEAD`. The
+performance, object-picking, horizon, and worker changes are uncommitted.
 
 Previously committed tasks:
 
@@ -35,15 +36,16 @@ cdf2bbe Task 2: strict sky score and manual check page
 Current changed files:
 
 ```text
+ M CONTINUATION_HANDOFF.md
  M README.md
- M src/App.tsx
- M src/components/BirthForm.tsx
  M src/components/SkyDome.tsx
- M src/core/birth.ts
  M src/core/horizon.test.ts
  M src/core/horizon.ts
-?? CONTINUATION_HANDOFF.md
-?? NOTICE
+?? src/core/skyPicking.test.ts
+?? src/core/skyPicking.ts
+?? src/core/skyRenderer.ts
+?? src/core/skyRendererProtocol.ts
+?? src/workers/skyRenderer.worker.ts
 ```
 
 Preserve these existing edits. Inspect `git status` before making further
@@ -61,7 +63,27 @@ changes; do not reset or revert the worktree.
   per time and location, builds the camera projector once per render, batches
   star circles, coalesces camera updates through `requestAnimationFrame`, and
   avoids resetting the canvas backing store when its dimensions are unchanged.
-- Camera controls: drag/swipe, wheel, pinch, zoom buttons, heading/pitch.
+- Star style groups and fixed sky-grid vectors are precomputed; projected
+  star coordinates use reusable typed buffers, and repeated projection paths
+  reuse output points to reduce per-frame allocation and garbage collection.
+- Same-style sky-grid, constellation, and horizon-tick segments are now
+  accumulated into shared canvas paths to reduce stroke calls without removing
+  visual layers.
+- When supported, an OffscreenCanvas worker renders the sky and returns
+  transferable ImageBitmap frames; camera updates are coalesced in the worker.
+  If worker setup or rendering fails, the same renderer falls back to the
+  main-thread canvas and surfaces a status message.
+- The view draws a camera-projected altitude-zero horizon ring, azimuth ticks,
+  cardinal labels, and a three-layer procedural silhouette with distant ridges,
+  rolling hills, trees, and buildings. It is generic, not location-specific
+  terrain. Below-horizon objects within the camera field remain visible through
+  translucent layers as an educational ghost view, not as a claim that they
+  are physically visible through the ground.
+- Drag/swipe pitch spans zenith to nadir (-90° to +90°); wheel, pinch, and zoom
+  buttons retain their existing behavior.
+- Tapping a visible star or solar-system body opens a details card with its
+  name (or catalog ID), magnitude for stars, altitude, azimuth, and below-
+  horizon status. A 6 px movement threshold distinguishes taps from drags.
 - Search includes all planets, nineteen named bright stars, and ten
   constellation names.
 - Search now reports that a target is below the horizon at the selected
@@ -74,12 +96,16 @@ changes; do not reset or revert the worktree.
   the form to the sky; the view no longer relies on fixed Delhi coordinates.
 - `README.md` contains current usage notes and `NOTICE` reproduces the
   d3-celestial BSD-3-Clause notice for bundled star/constellation data.
+- `src/core/horizon.ts` rejects out-of-FOV directions before expensive
+  projection math. A 30-update browser drag sample at 1910x1126 improved from
+  10.1 ms median / 17.3 ms p90 / 30.1 ms max to 7.45 ms / 12.7 ms / 16.9 ms.
+  These are worker draw/bitmap-transfer timings, not end-to-end frame times.
 
 ## Validation and browser checks
 
 ```text
-npm test: 5 test files, 13 tests passed
-npm run build: succeeded; non-fatal bundle-size warning (~917 kB)
+npm test: 6 test files, 18 tests passed
+npm run build: succeeded; non-fatal bundle-size warning (~926.1 kB)
 npm run lint: passed
 ```
 
@@ -99,15 +125,32 @@ Browser page: `http://127.0.0.1:5173/`. The page was used to verify:
 - After the renderer optimization, the hidden browser page rendered a
   1536x768 canvas with 1,157 sampled bright pixels, search/reset worked, the
   below-horizon message remained correct, and no new page errors were recorded.
+- After the initial horizon feature, the same browser flow rendered a 1536x768
+  canvas, kept Rigel search working, and recorded no page errors. The user
+  requested below-horizon visibility; the current live view still needs review
+  after the translucent skyline refinement.
+- The latest renderer optimization was smoke-tested in the browser at 1536x768;
+  stars, constellation lines, and the horizon remain visible while panning.
+  The worker bundle loaded and no renderer fallback status appeared. The
+  integration tab reports `document.visibilityState === "hidden"`, so no
+  reliable FPS or frame-time claim can be made from its timings.
 - The browser page reports `document.visibilityState === "hidden"`. Scripted
   drag timing is dominated by automation overhead and is not a valid FPS
   measurement; do not cite it as app latency.
+- Browser smoke check after object picking: searching for Sun, then tapping
+  the centered canvas target, displayed the Sun details card with altitude and
+  azimuth.
+- Browser smoke check after the layered horizon: vertical dragging moved the
+  horizon from an interior arc to the view rim at nadir; below-horizon content
+  remained visible through the translucent silhouette. No worker fallback was
+  shown. A single settled nadir draw sample was 8.8 ms; do not treat it as an
+  FPS guarantee.
 
 ## Catalog/source research and selected direction
 
-The user selected a lightweight procedural skyline, a source compatible with
-the current BSD-3-Clause data attribution, and inclusion of deep-sky objects.
-No new catalog files have been added yet.
+The user selected a lightweight procedural skyline, and requested denser,
+better-named stars and deep-sky objects. No new catalog files have been added;
+the magnitude cutoff and inclusion details still need explicit confirmation.
 
 - d3-celestial provides `stars.8.json` (41,411 entries, magnitude <= 8),
   `starnames.json` (4,869 HIP-keyed designations, including 602 proper names),
@@ -130,17 +173,16 @@ No new catalog files have been added yet.
   [HEASARC Bright Star Catalog](https://heasarc.gsfc.nasa.gov/W3Browse/star-catalog/bsc5p.html).
 
 The current visual has not been approved by the user. Reopen/reuse the browser
-page and compare the latest result to the supplied screenshot; do not claim
-Task 5 is approved based only on build/tests.
+page and ask them to review the latest object-details and horizon behavior; do
+not claim Task 5 is approved based only on build/tests.
 
 ## Immediate next steps
 
-1. Ask the user before starting the next step. Their approved direction is a
-   lightweight procedural skyline, but the horizon design should be shown for
-   review before moving on to new catalogs/detail cards.
-2. Next planned steps, one at a time with user approval: horizon ring/skyline;
-   compatible star-name + magnitude<=7 and DSO catalogs; click-to-identify
-   panel for solar-system bodies, stars, and DSOs.
+1. Ask the user to review the click-to-identify card and layered horizon/nadir
+   view. They reported the FOV-culling performance change felt smoother.
+2. Before expanding catalogs, confirm the star magnitude cutoff and which
+   compatible DSO data to include; do not infer consent from the earlier
+   suggested magnitude-7 option.
 3. Keep the work limited to Task 5 and do not claim visual approval.
 
 ## Relevant files

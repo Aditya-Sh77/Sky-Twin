@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { createHorizonProjector, projectHorizonVector, sunPosition } from './horizon'
+import {
+  createHorizonProjector,
+  horizonVectorFromAzAlt,
+  projectHorizonVector,
+  sunPosition,
+} from './horizon'
 
 describe('sunPosition', () => {
   it('matches New Delhi at 2004-05-15T12:00Z', () => {
@@ -11,6 +16,19 @@ describe('sunPosition', () => {
 
     expect(position.azimuth).toBeCloseTo(281.8, 1)
     expect(position.altitude).toBeCloseTo(19.1, 1)
+  })
+
+  it('converts azimuth and altitude to a unit horizon vector', () => {
+    const north = horizonVectorFromAzAlt(0, 0)
+    const east = horizonVectorFromAzAlt(90, 0)
+    const elevated = horizonVectorFromAzAlt(0, 30)
+
+    expect(north.north).toBeCloseTo(1, 8)
+    expect(north.west).toBeCloseTo(0, 8)
+    expect(north.up).toBeCloseTo(0, 8)
+    expect(east.north).toBeCloseTo(0, 8)
+    expect(east.west).toBeCloseTo(-1, 8)
+    expect(elevated.up).toBeCloseTo(0.5, 8)
   })
 
   describe('projectHorizonVector', () => {
@@ -39,13 +57,42 @@ describe('sunPosition', () => {
       expect(west.visible).toBe(true)
     })
 
-    it('hides below-horizon objects and zoom excludes directions outside the field of view', () => {
-      const belowHorizon = projectHorizonVector({ north: 0, west: 0, up: -1 }, camera, width, height)
+    it('projects below-horizon objects in view and excludes directions outside the field of view', () => {
+      const belowHorizon = projectHorizonVector(
+        horizonVectorFromAzAlt(0, -25),
+        { heading: 0, pitch: 0, zoom: 1 },
+        width,
+        height,
+      )
+      const outsideField = projectHorizonVector(
+        horizonVectorFromAzAlt(180, -10),
+        { heading: 0, pitch: 0, zoom: 1 },
+        width,
+        height,
+      )
       const zoomedCamera = { ...camera, zoom: 2 }
       const horizon = projectHorizonVector({ north: 1, west: 0, up: 0 }, zoomedCamera, width, height)
 
-      expect(belowHorizon.visible).toBe(false)
+      expect(belowHorizon.visible).toBe(true)
+      expect(belowHorizon.y).toBeGreaterThan(centerY)
+      expect(outsideField.visible).toBe(false)
       expect(horizon.visible).toBe(false)
+    })
+
+    it('short-circuits directions outside the field of view and resets reused points', () => {
+      const project = createHorizonProjector(
+        { heading: 0, pitch: 0, zoom: 1 },
+        width,
+        height,
+      )
+      const point = { x: 12, y: 34, visible: true }
+
+      expect(project(horizonVectorFromAzAlt(89, 0), point).visible).toBe(true)
+      expect(project(horizonVectorFromAzAlt(120, 0), point)).toEqual({
+        x: centerX,
+        y: centerY,
+        visible: false,
+      })
     })
 
     it('centers a looked-at object and narrows the view when zooming', () => {
@@ -88,6 +135,15 @@ describe('sunPosition', () => {
       for (const direction of directions) {
         expect(project(direction)).toEqual(projectHorizonVector(direction, camera, width, height))
       }
+    })
+
+    it('reuses a caller-provided screen point for repeated projections', () => {
+      const project = createHorizonProjector(camera, width, height)
+      const direction = horizonVectorFromAzAlt(45, 35)
+      const output = { x: 0, y: 0, visible: false }
+
+      expect(project(direction, output)).toBe(output)
+      expect(output).toEqual(projectHorizonVector(direction, camera, width, height))
     })
   })
 })
