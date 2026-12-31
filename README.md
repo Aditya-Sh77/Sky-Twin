@@ -16,9 +16,15 @@ Run the automated checks with `npm test`, `npm run lint`, and `npm run build`.
 
 - Drag or swipe the sky to look around; use the wheel, pinch, or zoom buttons to zoom.
 - Drag vertically to explore from the zenith through the horizon to the nadir.
-- Search for a planet, named star, or supported constellation to center the view.
-- Click a visible star or solar-system body to show its name and sky-position
-  details; unnamed catalog stars include their catalog ID and magnitude.
+- Search for a planet, named/designated star, supported constellation, or
+  deep-sky catalog object to center the view.
+- Click a visible star, solar-system body, or deep-sky object to show its name
+  and sky-position details; stars include their HIP ID and magnitude, and
+  deep-sky objects show their type, magnitude when known, and apparent
+  dimensions.
+- Toggle deep-sky objects from the sky-layers menu.
+- The catalog includes 8,874 stars through magnitude 6.5 and 3,311 deep-sky
+  objects; deep-sky entries with unknown magnitude appear when zoomed in.
 - Open the menu to toggle sky layers and use the time control to explore nearby hours.
 - Sky positions are calculated locally for the entered birth time and location.
 - The planetarium uses a background canvas worker when supported and falls back
@@ -28,7 +34,7 @@ Run the automated checks with `npm test`, `npm run lint`, and `npm run build`.
 
 ## Data attribution
 
-The bundled star and constellation data is from
+The bundled star, constellation, and deep-sky data is from
 [d3-celestial](https://github.com/ofrohn/d3-celestial), Copyright (c) 2015 Olaf
 Frohn, and is distributed under the BSD 3-Clause License. See [NOTICE](./NOTICE)
 for the required license text.

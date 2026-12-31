@@ -5,8 +5,9 @@
 The user wants the birth-sky view to feel like a full Stellarium-style
 planetarium, using the supplied fisheye screenshot as the visual reference.
 Task 5 is active. Do not move to later features until the user approves the
-visual result. The latest object-details and horizon changes are implemented
-but still need the user's visual review.
+visual result. The user approved the object-details and layered horizon/nadir
+changes. The magnitude-6.5 star and deep-sky catalog expansion is implemented
+and still needs visual review.
 
 The current implementation is a standalone, full-viewport canvas planetarium.
 It is not Stellarium itself. Keep birth data local; do not embed a remote
@@ -20,7 +21,8 @@ Project root:
 
 Nested Git repository, branch `main`, currently at `40af203 Sky view 2`.
 Previous birth-flow and planetarium work is in the current `HEAD`. The
-performance, object-picking, horizon, and worker changes are uncommitted.
+performance, object-picking, horizon, catalog, and worker changes are
+uncommitted.
 
 Previously committed tasks:
 
@@ -41,8 +43,12 @@ Current changed files:
  M src/components/SkyDome.tsx
  M src/core/horizon.test.ts
  M src/core/horizon.ts
+ D src/data/stars.6.json
+?? src/data/dsos.6.json
+?? src/data/stars.6_5.json
 ?? src/core/skyPicking.test.ts
 ?? src/core/skyPicking.ts
+?? src/core/skyRenderer.test.ts
 ?? src/core/skyRenderer.ts
 ?? src/core/skyRendererProtocol.ts
 ?? src/workers/skyRenderer.worker.ts
@@ -53,9 +59,10 @@ changes; do not reset or revert the worktree.
 
 ## Current implementation
 
-- `src/components/SkyDome.tsx` renders a full-viewport canvas with bright stars
-  through magnitude 6 (5,044 catalog entries), nineteen named bright stars,
-  planets, and ten constellation patterns.
+- `src/components/SkyDome.tsx` renders a full-viewport canvas with 8,874 stars
+  through magnitude 6.5 (509 proper names, 4,132 Bayer/Flamsteed/other
+  designations), planets, ten constellation patterns, and 3,311 deep-sky
+  objects.
 - `src/core/horizon.ts` converts J2000 equatorial vectors to local horizon
   coordinates using `astronomy-engine` and projects them through a
   zenith-centered azimuthal-equidistant camera.
@@ -81,11 +88,16 @@ changes; do not reset or revert the worktree.
   are physically visible through the ground.
 - Drag/swipe pitch spans zenith to nadir (-90° to +90°); wheel, pinch, and zoom
   buttons retain their existing behavior.
-- Tapping a visible star or solar-system body opens a details card with its
-  name (or catalog ID), magnitude for stars, altitude, azimuth, and below-
-  horizon status. A 6 px movement threshold distinguishes taps from drags.
-- Search includes all planets, nineteen named bright stars, and ten
-  constellation names.
+- Tapping a visible star, solar-system body, or deep-sky object opens details
+  with its name/designation or catalog identifier, magnitude when known,
+  apparent size for deep-sky objects, altitude, azimuth, and below-horizon
+  status. A 6 px movement threshold distinguishes taps from drags.
+- Search includes all planets, star proper names/designations, ten
+  constellation names, and deep-sky catalog identifiers. Searching a deep-sky
+  object re-enables that layer if it was hidden.
+- The deep-sky layer is on by default and has a menu toggle. Unknown-magnitude
+  objects are revealed at zoom 1.5 or greater; known-magnitude objects remain
+  visible at the full-sky zoom.
 - Search now reports that a target is below the horizon at the selected
   time/location instead of claiming it was centered.
 - Menu toggles stars, constellation lines, labels, planets, grid, and Milky Way
@@ -95,17 +107,23 @@ changes; do not reset or revert the worktree.
 - `ResolvedBirth` now carries latitude, longitude, and location name through
   the form to the sky; the view no longer relies on fixed Delhi coordinates.
 - `README.md` contains current usage notes and `NOTICE` reproduces the
-  d3-celestial BSD-3-Clause notice for bundled star/constellation data.
+  d3-celestial BSD-3-Clause notice for bundled star, constellation, and
+  deep-sky data.
 - `src/core/horizon.ts` rejects out-of-FOV directions before expensive
   projection math. A 30-update browser drag sample at 1910x1126 improved from
   10.1 ms median / 17.3 ms p90 / 30.1 ms max to 7.45 ms / 12.7 ms / 16.9 ms.
   These are worker draw/bitmap-transfer timings, not end-to-end frame times.
+- After adding the 6.5-magnitude and DSO catalogs, a 30-update drag sample at
+  1910x1126 measured 6.2 ms median / 9.2 ms p90 / 10.6 ms max after filtering
+  unknown-magnitude DSOs at full-sky zoom. This is a separate scripted sample,
+  not an end-to-end frame-rate guarantee.
 
 ## Validation and browser checks
 
 ```text
-npm test: 6 test files, 18 tests passed
-npm run build: succeeded; non-fatal bundle-size warning (~926.1 kB)
+npm test: 7 test files, 20 tests passed
+npm run build: succeeded; non-fatal bundle-size warning (~1.51 MB minified,
+353.53 KB gzip)
 npm run lint: passed
 ```
 
@@ -127,8 +145,7 @@ Browser page: `http://127.0.0.1:5173/`. The page was used to verify:
   below-horizon message remained correct, and no new page errors were recorded.
 - After the initial horizon feature, the same browser flow rendered a 1536x768
   canvas, kept Rigel search working, and recorded no page errors. The user
-  requested below-horizon visibility; the current live view still needs review
-  after the translucent skyline refinement.
+  later approved the translucent skyline and nadir panning refinement.
 - The latest renderer optimization was smoke-tested in the browser at 1536x768;
   stars, constellation lines, and the horizon remain visible while panning.
   The worker bundle loaded and no renderer fallback status appeared. The
@@ -145,22 +162,25 @@ Browser page: `http://127.0.0.1:5173/`. The page was used to verify:
   remained visible through the translucent silhouette. No worker fallback was
   shown. A single settled nadir draw sample was 8.8 ms; do not treat it as an
   FPS guarantee.
+- Browser smoke check after catalog expansion: searching for M 45 at a visible
+  time and tapping its centered marker showed its Star-forming region type,
+  magnitude, apparent size, altitude, and azimuth. Searching/tapping Sirius
+  showed the proper name, magnitude, and HIP 32349. The deep-sky layer toggle
+  was verified in the settings menu.
 
 ## Catalog/source research and selected direction
 
-The user selected a lightweight procedural skyline, and requested denser,
-better-named stars and deep-sky objects. No new catalog files have been added;
-the magnitude cutoff and inclusion details still need explicit confirmation.
+The user selected a lightweight procedural skyline, then explicitly selected
+magnitude 6.5 stars with names/designations and the d3-celestial DSO catalog.
+The transformed data files contain 8,874 stars and 3,311 DSOs.
 
 - d3-celestial provides `stars.8.json` (41,411 entries, magnitude <= 8),
   `starnames.json` (4,869 HIP-keyed designations, including 602 proper names),
   and `dsos.6.json` (3,311 objects). These are in the same BSD-3-Clause
   repository as the existing data.
-- Data-only gzip estimates from the upstream JSON: magnitude <= 6: 5,044 stars
-  / 94 KB; <= 6.5: 8,874 / 164 KB; <= 7: 15,544 / 282 KB; <= 8: 41,411 /
-  729 KB. DSO catalog: ~64 KB gzip. These are estimates, not measured production
-  transfer sizes; names add some payload. Magnitude <= 7 is the suggested
-  density/resource compromise, but confirm with the user before adding it.
+- The transformed app data is about 178 KB gzip for stars/names and 46 KB gzip
+  for DSOs. These are measured file sizes before bundling, not transfer sizes
+  for the full production bundle.
 - HYG v4.4 and OpenNGC carry CC BY-SA terms; Gaia DR3 is CC BY-NC 3.0 IGO; the
   NASA/HEASARC Bright Star Catalog page describes research-only use and says
   commercial licensing is not controlled by HEASARC. Avoid these sources for
@@ -172,18 +192,17 @@ the magnitude cutoff and inclusion details still need explicit confirmation.
   [Gaia data license](https://www.cosmos.esa.int/web/gaia-users/license),
   [HEASARC Bright Star Catalog](https://heasarc.gsfc.nasa.gov/W3Browse/star-catalog/bsc5p.html).
 
-The current visual has not been approved by the user. Reopen/reuse the browser
-page and ask them to review the latest object-details and horizon behavior; do
-not claim Task 5 is approved based only on build/tests.
+The user approved the horizon and nadir view. The catalog additions still need
+their visual review; do not claim Task 5 is fully approved based only on
+build/tests.
 
 ## Immediate next steps
 
-1. Ask the user to review the click-to-identify card and layered horizon/nadir
-   view. They reported the FOV-culling performance change felt smoother.
-2. Before expanding catalogs, confirm the star magnitude cutoff and which
-   compatible DSO data to include; do not infer consent from the earlier
-   suggested magnitude-7 option.
-3. Keep the work limited to Task 5 and do not claim visual approval.
+1. Ask the user to review the denser star field, names/designations, and
+   deep-sky markers/details. They reported the FOV-culling performance change
+   felt smoother.
+2. Keep the work limited to Task 5 and do not claim overall visual approval
+   until the latest catalog changes have been reviewed.
 
 ## Relevant files
 
@@ -193,7 +212,8 @@ not claim Task 5 is approved based only on build/tests.
 - `src/App.tsx` — birth form to planetarium navigation
 - `src/components/BirthForm.tsx` — birth inputs and location selection
 - `src/core/birth.ts` — local birth-time resolution and coordinates
-- `src/data/stars.6.json`, `src/data/constellations.lines.json` — bundled sky data
+- `src/data/stars.6_5.json`, `src/data/dsos.6.json`,
+  `src/data/constellations.lines.json` — bundled sky data
 - `README.md`, `NOTICE` — app usage and data attribution
 
 ## Established project facts

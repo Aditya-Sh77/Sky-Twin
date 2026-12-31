@@ -5,7 +5,8 @@ import {
   Observer,
   Rotation_EQJ_HOR,
 } from 'astronomy-engine'
-import starsData from '../data/stars.6.json'
+import deepSkyData from '../data/dsos.6.json'
+import starsData from '../data/stars.6_5.json'
 import constellationData from '../data/constellations.lines.json'
 import {
   rotateEquatorialToHorizon,
@@ -15,6 +16,7 @@ import {
 import { pickSkyTarget, type SkyPickTarget } from '../core/skyPicking'
 import {
   createSkyRenderer,
+  shouldRenderDeepSkyObject,
   type SkyFrame,
   type SkyRenderOptions,
 } from '../core/skyRenderer'
@@ -27,6 +29,8 @@ interface StarFeature {
   id: number
   properties: { mag: number; bv?: string }
   geometry: { coordinates: [number, number] }
+  name?: string
+  designation?: string
 }
 
 interface CanvasStar extends StarFeature {
@@ -42,10 +46,18 @@ interface ConstellationFeature {
   geometry: { coordinates: number[][][] }
 }
 
-type SkySelection = {
-  kind: 'planet' | 'star'
-  id: string | number
+interface DeepSkyFeature {
+  id: string
+  type: string
+  magnitude: number | null
+  dimensions: string | null
+  coordinates: [number, number]
 }
+
+type SkySelection =
+  | { kind: 'planet'; id: string }
+  | { kind: 'star'; id: number }
+  | { kind: 'dso'; id: string }
 
 interface SelectedSkyObject {
   title: string
@@ -53,10 +65,12 @@ interface SelectedSkyObject {
   direction: HorizonVector
   magnitude?: number
   catalogId?: number
+  dimensions?: string
 }
 
 const stars = (starsData as unknown as { features: StarFeature[] }).features
-  .filter((star) => star.properties.mag <= 6)
+  .filter((star) => star.properties.mag <= 6.5)
+const deepSkyCatalog = (deepSkyData as unknown as { features: DeepSkyFeature[] }).features
 
 const constellationIds = new Set(['Ori', 'UMa', 'Cas', 'Leo', 'Sco', 'Tau', 'Gem', 'Cyg', 'CMa', 'Cru'])
 const constellations = (constellationData as unknown as { features: ConstellationFeature[] }).features
@@ -73,28 +87,6 @@ const constellationNames: Record<string, string> = {
   Cyg: 'Cygnus',
   CMa: 'Canis Major',
   Cru: 'Crux',
-}
-
-const namedStars: Record<number, string> = {
-  7588: 'Achernar',
-  21421: 'Aldebaran',
-  24436: 'Rigel',
-  24608: 'Capella',
-  27989: 'Betelgeuse',
-  30438: 'Canopus',
-  32349: 'Sirius',
-  37279: 'Procyon',
-  49669: 'Regulus',
-  60718: 'Mimosa',
-  61084: 'Gacrux',
-  65474: 'Spica',
-  68702: 'Hadar',
-  69673: 'Arcturus',
-  80763: 'Antares',
-  91262: 'Vega',
-  97649: 'Altair',
-  102098: 'Deneb',
-  113368: 'Fomalhaut',
 }
 
 const planetBodies = [
@@ -121,9 +113,36 @@ const canvasStars: CanvasStar[] = stars.map((star) => {
     radius: Math.max(0.45, Math.min(3.2, 3.15 - magnitude * 0.47)),
     color: starColor(star.properties.bv),
     alpha,
-    name: namedStars[star.id],
+    name: star.name,
   }
 })
+const canvasDeepSkyObjects = deepSkyCatalog.map((object) => ({
+  ...object,
+  equatorial: equatorialVectorFromRaDec(...object.coordinates),
+}))
+
+const deepSkyTypeLabels: Record<string, string> = {
+  bn: 'Bright nebula',
+  dn: 'Dark nebula',
+  e: 'Elliptical galaxy',
+  en: 'Emission nebula',
+  gc: 'Globular cluster',
+  i: 'Irregular galaxy',
+  oc: 'Open cluster',
+  pn: 'Planetary nebula',
+  rn: 'Reflection nebula',
+  s: 'Spiral galaxy',
+  sfr: 'Star-forming region',
+  snr: 'Supernova remnant',
+}
+const searchOptions = [...new Set([
+  ...planetBodies,
+  ...Object.values(constellationNames),
+  ...canvasStars.flatMap(({ name, designation }) =>
+    [name, designation].filter((value): value is string => Boolean(value)),
+  ),
+  ...canvasDeepSkyObjects.map(({ id }) => id),
+])]
 
 function equatorialVectorFromRaDec(raDegrees: number, decDegrees: number) {
   const ra = raDegrees * Math.PI / 180
@@ -229,6 +248,8 @@ export function SkyDome({
   const workerActive = useRef(false)
   const workerVersion = useRef(0)
   const latestWorkerVersion = useRef(0)
+  const lastCameraInputAt = useRef<number | null>(null)
+  const workerRequestTimes = useRef(new Map<number, { postedAt: number; cameraInputAt: number | null }>())
   const [offsetHours, setOffsetHours] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -239,6 +260,7 @@ export function SkyDome({
   const [showConstellations, setShowConstellations] = useState(true)
   const [showLabels, setShowLabels] = useState(true)
   const [showPlanets, setShowPlanets] = useState(true)
+  const [showDeepSkyObjects, setShowDeepSkyObjects] = useState(true)
   const [showGrid, setShowGrid] = useState(false)
   const [showMilkyWay, setShowMilkyWay] = useState(true)
   const [timePlaying, setTimePlaying] = useState(false)
@@ -247,9 +269,10 @@ export function SkyDome({
     showConstellations,
     showLabels,
     showPlanets,
+    showDeepSkyObjects,
     showGrid,
     showMilkyWay,
-  }), [showConstellations, showGrid, showLabels, showMilkyWay, showPlanets, showStars])
+  }), [showConstellations, showDeepSkyObjects, showGrid, showLabels, showMilkyWay, showPlanets, showStars])
   const time = useMemo(
     () => new Date(birthUtc.getTime() + offsetHours * 60 * 60 * 1000),
     [birthUtc, offsetHours],
@@ -269,6 +292,7 @@ export function SkyDome({
         color: star.color,
         alpha: star.alpha,
         name: star.name,
+        designation: star.designation,
       })),
       milkyWay: milkyWayVectors.map(toHorizon),
       constellations: constellationVectors.map((entry) => ({
@@ -279,6 +303,13 @@ export function SkyDome({
       planets: planetBodies.map((body) => ({
         body,
         direction: toHorizon(Equator(body, time, observer, false, true).vec),
+      })),
+      deepSkyObjects: canvasDeepSkyObjects.map((object) => ({
+        id: object.id,
+        type: object.type,
+        magnitude: object.magnitude,
+        dimensions: object.dimensions,
+        direction: toHorizon(object.equatorial),
       })),
     }
   }, [latitude, longitude, time])
@@ -293,6 +324,12 @@ export function SkyDome({
     drawRef.current()
   }
 
+  function clearWorkerTimingsThrough(version: number) {
+    for (const requestVersion of workerRequestTimes.current.keys()) {
+      if (requestVersion <= version) workerRequestTimes.current.delete(requestVersion)
+    }
+  }
+
   function postWorkerMessage(command: SkyWorkerCommand) {
     const activeWorker = worker.current
     if (!workerActive.current || !activeWorker) return
@@ -300,9 +337,20 @@ export function SkyDome({
     const version = workerVersion.current + 1
     workerVersion.current = version
     latestWorkerVersion.current = version
+    if (import.meta.env.DEV) {
+      workerRequestTimes.current.set(version, {
+        postedAt: performance.now(),
+        cameraInputAt: lastCameraInputAt.current,
+      })
+      if (workerRequestTimes.current.size > 100) {
+        const oldestVersion = workerRequestTimes.current.keys().next().value
+        if (oldestVersion !== undefined) workerRequestTimes.current.delete(oldestVersion)
+      }
+    }
     try {
       activeWorker.postMessage({ ...command, version })
     } catch (error) {
+      workerRequestTimes.current.delete(version)
       failWorker(error)
     }
   }
@@ -329,6 +377,7 @@ export function SkyDome({
   }
 
   function scheduleCamera(nextCamera: SkyCamera) {
+    lastCameraInputAt.current = performance.now()
     pendingCamera.current = nextCamera
     if (cameraFrame.current !== null) return
     cameraFrame.current = window.requestAnimationFrame(() => {
@@ -354,6 +403,7 @@ export function SkyDome({
   }
 
   function setCameraImmediately(nextCamera: SkyCamera) {
+    lastCameraInputAt.current = performance.now()
     if (cameraFrame.current !== null) window.cancelAnimationFrame(cameraFrame.current)
     cameraFrame.current = null
     pendingCamera.current = null
@@ -395,14 +445,17 @@ export function SkyDome({
         failWorker(new Error(response.message))
         return
       }
+      const timing = workerRequestTimes.current.get(response.version)
       if (response.version < latestWorkerVersion.current) {
         response.bitmap.close()
+        clearWorkerTimingsThrough(response.version)
         return
       }
 
       const currentCanvas = canvasRef.current
       if (!currentCanvas) {
         response.bitmap.close()
+        clearWorkerTimingsThrough(response.version)
         return
       }
       const currentBounds = currentCanvas.getBoundingClientRect()
@@ -416,20 +469,34 @@ export function SkyDome({
       const context = currentCanvas.getContext('2d', { alpha: false })
       if (!context) {
         response.bitmap.close()
+        clearWorkerTimingsThrough(response.version)
         failWorker(new Error('Could not create the display canvas context'))
         return
       }
 
       try {
-        if (import.meta.env.DEV) {
-          currentCanvas.dataset.workerRenderMs = response.renderMs.toFixed(2)
-        }
         context.setTransform(currentDpr, 0, 0, currentDpr, 0, 0)
+        const compositeStartedAt = performance.now()
         context.drawImage(response.bitmap, 0, 0, currentWidth, currentHeight)
+        if (import.meta.env.DEV) {
+          const presentedAt = performance.now()
+          const compositeMs = presentedAt - compositeStartedAt
+          const roundTripMs = timing ? presentedAt - timing.postedAt : null
+          currentCanvas.dataset.workerRenderMs = response.renderMs.toFixed(2)
+          currentCanvas.dataset.bitmapCompositeMs = compositeMs.toFixed(2)
+          if (roundTripMs !== null) {
+            currentCanvas.dataset.workerRoundTripMs = roundTripMs.toFixed(2)
+            currentCanvas.dataset.workerQueueMs = Math.max(0, roundTripMs - response.renderMs - compositeMs).toFixed(2)
+          }
+          if (timing?.cameraInputAt !== null && timing?.cameraInputAt !== undefined) {
+            currentCanvas.dataset.cameraInputToPresentMs = (presentedAt - timing.cameraInputAt).toFixed(2)
+          }
+        }
       } catch (error) {
         failWorker(error)
       } finally {
         response.bitmap.close()
+        clearWorkerTimingsThrough(response.version)
       }
     }
     nextWorker.onerror = (event) => {
@@ -506,11 +573,24 @@ export function SkyDome({
         : null
     }
 
+    if (selection.kind === 'dso') {
+      const object = skyFrame.deepSkyObjects.find(({ id }) => id === selection.id)
+      return object
+        ? {
+          title: object.id,
+          category: deepSkyTypeLabels[object.type] ?? 'Deep-sky object',
+          direction: object.direction,
+          magnitude: object.magnitude ?? undefined,
+          dimensions: object.dimensions ?? undefined,
+        }
+        : null
+    }
+
     const star = skyFrame.stars.find(({ id }) => id === selection.id)
     if (!star) return null
     return {
-      title: star.name ?? `Star ${star.id}`,
-      category: star.name ? 'Named star' : 'Catalog star',
+      title: star.name ?? star.designation ?? `HIP ${star.id}`,
+      category: star.name ? 'Named star' : star.designation ? 'Star designation' : 'Catalog star',
       direction: star.direction,
       magnitude: star.properties.mag,
       catalogId: star.id,
@@ -522,12 +602,6 @@ export function SkyDome({
   const selectedAzimuth = selectedObject
     ? (Math.atan2(-selectedObject.direction.west, selectedObject.direction.north) * 180 / Math.PI + 360) % 360
     : null
-
-  const searchOptions = [
-    ...planetBodies.map((body) => body),
-    ...Object.values(constellationNames),
-    ...Object.values(namedStars),
-  ]
 
   function centerOnDirection(direction: HorizonVector, label: string) {
     if (direction.up < -1e-8) {
@@ -557,9 +631,20 @@ export function SkyDome({
       return
     }
 
-    const namedStar = skyFrame.stars.find((star) => namedStars[star.id]?.toLowerCase() === query)
+    const namedStar = skyFrame.stars.find((star) =>
+      star.name?.toLowerCase() === query
+      || star.designation?.toLowerCase() === query
+      || `hip ${star.id}` === query,
+    )
     if (namedStar) {
-      centerOnDirection(namedStar.direction, namedStars[namedStar.id])
+      centerOnDirection(namedStar.direction, namedStar.name ?? namedStar.designation ?? `HIP ${namedStar.id}`)
+      return
+    }
+
+    const deepSkyObject = skyFrame.deepSkyObjects.find(({ id }) => id.toLowerCase() === query)
+    if (deepSkyObject) {
+      if (!showDeepSkyObjects) setShowDeepSkyObjects(true)
+      centerOnDirection(deepSkyObject.direction, deepSkyObject.id)
       return
     }
 
@@ -606,6 +691,17 @@ export function SkyDome({
         })
       }
     }
+    if (showDeepSkyObjects) {
+      for (const object of skyFrame.deepSkyObjects) {
+        if (!shouldRenderDeepSkyObject(object.magnitude, camera.current.zoom)) continue
+        targets.push({
+          kind: 'dso',
+          id: object.id,
+          direction: object.direction,
+          hitRadius: 13,
+        })
+      }
+    }
     if (showStars) {
       for (const star of skyFrame.stars) {
         targets.push({
@@ -625,7 +721,7 @@ export function SkyDome({
       clientX - bounds.left,
       clientY - bounds.top,
     )
-    setSelection(target ? { kind: target.kind, id: target.id } : null)
+    setSelection(target)
     setSearchMessage('')
   }
 
@@ -745,7 +841,7 @@ export function SkyDome({
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Search the sky"
-          aria-label="Search stars, planets, and constellations"
+          aria-label="Search stars, planets, constellations, and deep-sky objects"
           className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-400"
         />
         <datalist id="sky-search-options">
@@ -772,6 +868,7 @@ export function SkyDome({
             ['Constellation lines', showConstellations, setShowConstellations],
             ['Labels', showLabels, setShowLabels],
             ['Planets', showPlanets, setShowPlanets],
+            ['Deep-sky objects', showDeepSkyObjects, setShowDeepSkyObjects],
             ['Sky grid', showGrid, setShowGrid],
             ['Milky Way glow', showMilkyWay, setShowMilkyWay],
           ].map(([label, checked, setter]) => (
@@ -859,8 +956,11 @@ export function SkyDome({
           {selectedObject.magnitude !== undefined ? (
             <p className="mt-2 text-xs text-slate-300">
               Magnitude {selectedObject.magnitude.toFixed(1)}
-              {selectedObject.catalogId !== undefined ? ` · Catalog ${selectedObject.catalogId}` : ''}
+              {selectedObject.catalogId !== undefined ? ` · HIP ${selectedObject.catalogId}` : ''}
             </p>
+          ) : null}
+          {selectedObject.dimensions ? (
+            <p className="mt-2 text-xs text-slate-300">Apparent size {selectedObject.dimensions}</p>
           ) : null}
           <p className="mt-2 text-xs text-slate-300">
             Alt {selectedAltitude.toFixed(1)}° · Az {selectedAzimuth.toFixed(1)}°
